@@ -6,6 +6,7 @@ license="${mod_license}"
 modId="${mod_id}"
 version="${mod_version}"
 displayName="${mod_name}"
+displayTest="IGNORE_ALL_VERSION"
 description='''
 Addon for FTB Quests that adds a translate button to the quest view panel.
 Translates quest title, subtitle and description on-the-fly using free translation APIs.
@@ -29,13 +30,13 @@ Translation is temporary - closing the quest panel restores original text.
 [[dependencies.${mod_id}]]
     modId="ftbquests"
     mandatory=true
-    versionRange="*"
+    versionRange="[2001.4.0,)"
     ordering="AFTER"
     side="BOTH"
 
 [[dependencies.${mod_id}]]
     modId="ftblibrary"
     mandatory=true
-    versionRange="*"
+    versionRange="[2001.2.0,)"
     ordering="AFTER"
     side="BOTH"

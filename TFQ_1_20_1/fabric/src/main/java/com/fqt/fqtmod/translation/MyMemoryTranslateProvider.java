@@ -38,12 +38,12 @@ public class MyMemoryTranslateProvider implements TranslationProvider {
                 HttpResponse<String> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
                 if (response.statusCode() != 200) {
                     FTBQuestTranslator.LOGGER.error("MyMemory API returned status {}", response.statusCode());
-                    return text;
+                    throw new RuntimeException("MyMemory API returned status " + response.statusCode());
                 }
                 return parseMyMemoryResponse(response.body(), text);
             } catch (Exception e) {
                 FTBQuestTranslator.LOGGER.error("MyMemory translation failed: {}", e.getMessage());
-                return text;
+                throw new RuntimeException("MyMemory translation failed", e);
             }
         }, QuestTranslationManager.HTTP_EXECUTOR);
     }
@@ -60,17 +60,19 @@ public class MyMemoryTranslateProvider implements TranslationProvider {
                     if (upper.contains("PLEASE SELECT TWO DISTINCT LANGUAGES") ||
                         upper.contains("MYMEMORY WARNING") ||
                         upper.contains("QUERY LENGTH LIMIT") ||
-                        upper.contains("IS AN INVALID TARGET LANGUAGE")) {
+                        upper.contains("IS AN INVALID TARGET LANGUAGE") ||
+                        upper.contains("DAILY LIMIT REACHED") ||
+                        upper.contains("YOU USED ALL AVAILABLE FREE TRANSLATIONS")) {
                         FTBQuestTranslator.LOGGER.warn("MyMemory returned error message: {}", translated);
-                        return original;
+                        throw new RuntimeException("MyMemory error: " + translated);
                     }
                     return translated;
                 }
             }
-            return original;
+            throw new RuntimeException("MyMemory returned empty translation");
         } catch (Exception e) {
             FTBQuestTranslator.LOGGER.error("Failed to parse MyMemory response: {}", e.getMessage());
-            return original;
+            throw new RuntimeException(e);
         }
     }
 
@@ -84,9 +86,9 @@ public class MyMemoryTranslateProvider implements TranslationProvider {
         return CompletableFuture.supplyAsync(() -> {
             try {
                 HttpRequest request = HttpRequest.newBuilder()
-                        .uri(URI.create("https://api.mymemory.translated.net/get?q=test&langpair=Autodetect%7Cen"))
+                        .uri(URI.create("https://api.mymemory.translated.net/get?q=test&langpair=en%7Ces"))
                         .header("User-Agent", "FTBQuestTranslator/1.0")
-                        .timeout(Duration.ofSeconds(4))
+                        .timeout(Duration.ofSeconds(10))
                         .GET()
                         .build();
                 HttpResponse<String> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());

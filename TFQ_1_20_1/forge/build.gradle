@@ -65,21 +65,22 @@ sourceSets.main.resources { srcDir 'src/generated/resources' }
 
 repositories {
     mavenCentral()
-    flatDir {
-        dirs 'libs'
-    }
+    maven { url 'https://www.cursemaven.com' }
+    maven { url 'https://api.modrinth.com/maven' }
 }
 
 dependencies {
     minecraft "net.minecraftforge:forge:${forge_version}"
     annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
 
-    // We will resolve FTB Quests dependencies later, possibly via local libs or flatDir
-    compileOnly fileTree(dir: 'libs', include: ['*.jar'])
-    runtimeOnly fileTree(dir: 'libs', include: ['*.jar'])
+    implementation fg.deobf("curse.maven:ftb-quests-289412:7878302")
+    implementation fg.deobf("curse.maven:ftb-library-404465:8226927")
+    runtimeOnly fg.deobf("maven.modrinth:architectury-api:9.2.14+forge")
+    runtimeOnly fg.deobf("curse.maven:ftb-teams-404468:5267190")
     
     // TTS Dependency
-    implementation 'javazoom:jlayer:1.0.1'
+    // Forge needs non-mod libraries on its Minecraft library path for development runs.
+    minecraftLibrary 'javazoom:jlayer:1.0.1'
     jarJar(group: 'javazoom', name: 'jlayer', version: '[1.0.1,2.0)') {
         jarJar.pin(it, '1.0.1')
     }

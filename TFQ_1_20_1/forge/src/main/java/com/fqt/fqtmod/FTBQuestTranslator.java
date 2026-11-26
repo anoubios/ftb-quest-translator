@@ -18,4 +18,5 @@ public class FTBQuestTranslator {
         IEventBus modEventBus = FMLJavaModLoadingContext.get().getModEventBus();
         LOGGER.info("FTB Quest Translator loaded!");
     }
+
 }

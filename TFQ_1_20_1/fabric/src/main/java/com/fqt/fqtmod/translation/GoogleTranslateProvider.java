@@ -4,23 +4,30 @@ import com.fqt.fqtmod.FTBQuestTranslator;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonParser;
 
-import java.io.InputStream;
 import java.net.URI;
-import java.net.URL;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SSLSession;
 
 public class GoogleTranslateProvider implements TranslationProvider {
 
-    private static final String API_URL = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=%s&dt=t&q=%s";
+    /** Several texts share one GET request; this keeps the URL well below Google's and the DoH path's limits. */
+    private static final int PACKED_REQUEST_LIMIT = 4000;
+    private static final String SEPARATOR = "\n█\n"; // Block character as a unique separator
+    private static final String API_URL = "https://translate.googleapis.com/translate_a/single?client=%s&sl=auto&tl=%s&dt=t&q=%s";
     private static final String GOOGLE_HOST = "translate.googleapis.com";
+    private static final String[] CLIENTS = {
+        "dict-chrome-ex",
+        "it",
+        "p"
+    };
+    private static final String USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36";
     private static final String[] PROXY_FALLBACKS = {
         "", // Direct first
         "https://api.codetabs.com/v1/proxy/?quest=" // Proxy fallback
@@ -36,37 +43,51 @@ public class GoogleTranslateProvider implements TranslationProvider {
         }
         return CompletableFuture.supplyAsync(() -> {
             String encodedText = URLEncoder.encode(text, StandardCharsets.UTF_8);
-            String directUrl = String.format(API_URL, targetLang, encodedText);
-            try {
-                String result = fetchDirect(directUrl, "direct");
-                if (result != null) return result;
-            } catch (Exception e) {
-                FTBQuestTranslator.LOGGER.warn("Google Direct failed: {}", e.getMessage());
+
+            // 1. Try direct requests with rotating client IDs
+            for (String client : CLIENTS) {
+                String directUrl = String.format(API_URL, client, targetLang, encodedText);
+                try {
+                    String result = fetchDirect(directUrl, "direct (" + client + ")");
+                    if (result != null && !result.isEmpty()) return result;
+                } catch (Exception e) {
+                    FTBQuestTranslator.LOGGER.warn("Google Direct ({}) failed: {}", client, e.getMessage());
+                }
             }
-            try {
-                String result = translateViaDoH(text, targetLang);
-                if (result != null) return result;
-            } catch (Exception e) {
-                FTBQuestTranslator.LOGGER.warn("Google DoH bypass failed: {}", e.getMessage());
+
+            // 2. Try DoH with rotating client IDs
+            for (String client : CLIENTS) {
+                try {
+                    String result = translateViaDoH(text, targetLang, client);
+                    if (result != null && !result.isEmpty()) return result;
+                } catch (Exception e) {
+                    FTBQuestTranslator.LOGGER.warn("Google DoH ({}) failed: {}", client, e.getMessage());
+                }
             }
-            try {
-                String proxyUrl = PROXY_FALLBACKS[1] + URLEncoder.encode(directUrl, StandardCharsets.UTF_8);
-                String result = fetchDirect(proxyUrl, "proxy");
-                if (result != null) return result;
-            } catch (Exception e) {
-                FTBQuestTranslator.LOGGER.warn("Google proxy failed: {}", e.getMessage());
+
+            // 3. Try Proxy with short timeout
+            for (String client : CLIENTS) {
+                try {
+                    String directUrl = String.format(API_URL, client, targetLang, encodedText);
+                    String proxyUrl = PROXY_FALLBACKS[1] + URLEncoder.encode(directUrl, StandardCharsets.UTF_8);
+                    String result = fetchDirectWithTimeout(proxyUrl, "proxy (" + client + ")", Duration.ofSeconds(3));
+                    if (result != null && !result.isEmpty()) return result;
+                } catch (Exception e) {
+                    FTBQuestTranslator.LOGGER.warn("Google Proxy ({}) failed: {}", client, e.getMessage());
+                }
             }
+
             FTBQuestTranslator.LOGGER.error("All Google Translate attempts failed.");
-            return text;
+            throw new RuntimeException("All Google Translate attempts failed (network or rate-limit).");
         }, QuestTranslationManager.HTTP_EXECUTOR);
     }
 
-    private String fetchDirect(String url, String via) {
+    private String fetchDirectWithTimeout(String url, String via, Duration timeout) {
         try {
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
-                    .header("User-Agent", "Mozilla/5.0")
-                    .timeout(Duration.ofSeconds(10))
+                    .header("User-Agent", USER_AGENT)
+                    .timeout(timeout)
                     .GET()
                     .build();
             HttpResponse<String> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
@@ -81,13 +102,17 @@ public class GoogleTranslateProvider implements TranslationProvider {
         return null;
     }
 
-    private String translateViaDoH(String text, String targetLang) throws Exception {
+    private String fetchDirect(String url, String via) {
+        return fetchDirectWithTimeout(url, via, Duration.ofSeconds(10));
+    }
+
+    private String translateViaDoH(String text, String targetLang, String client) throws Exception {
         String ip = DoHResolver.resolve(GOOGLE_HOST);
         if (ip == null) {
             throw new Exception("DoH resolution failed for " + GOOGLE_HOST);
         }
         String encodedText = URLEncoder.encode(text, StandardCharsets.UTF_8);
-        String path = "/translate_a/single?client=gtx&sl=auto&tl=" + targetLang + "&dt=t&q=" + encodedText;
+        String path = "/translate_a/single?client=" + client + "&sl=auto&tl=" + targetLang + "&dt=t&q=" + encodedText;
         if (path.length() > 8000) {
             throw new Exception("URL too long for DoH (" + path.length() + " chars)");
         }
@@ -112,7 +137,7 @@ public class GoogleTranslateProvider implements TranslationProvider {
             // Build raw HTTP/1.1 request with proper Host header
             String httpRequest = "GET " + path + " HTTP/1.1\r\n" +
                     "Host: " + GOOGLE_HOST + "\r\n" +
-                    "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36\r\n" +
+                    "User-Agent: " + USER_AGENT + "\r\n" +
                     "Accept: */*\r\n" +
                     "Connection: close\r\n" +
                     "\r\n";
@@ -120,62 +145,19 @@ public class GoogleTranslateProvider implements TranslationProvider {
             socket.getOutputStream().write(httpRequest.getBytes(StandardCharsets.UTF_8));
             socket.getOutputStream().flush();
 
-            // Read full response
-            java.io.BufferedReader reader = new java.io.BufferedReader(
-                    new java.io.InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+            // Chunk sizes count bytes: collect the body as bytes and decode it once (see RawHttpResponse).
+            RawHttpResponse response = RawHttpResponse.read(socket.getInputStream());
+            String body = response.body();
 
-            // Parse status line
-            String statusLine = reader.readLine();
-            if (statusLine == null) throw new Exception("No response from DoH connection");
-            int statusCode = Integer.parseInt(statusLine.split(" ")[1]);
-
-            // Read headers
-            boolean chunked = false;
-            int contentLength = -1;
-            String headerLine;
-            while ((headerLine = reader.readLine()) != null && !headerLine.isEmpty()) {
-                String lower = headerLine.toLowerCase();
-                if (lower.contains("transfer-encoding: chunked")) chunked = true;
-                if (lower.startsWith("content-length:")) {
-                    contentLength = Integer.parseInt(headerLine.substring(15).trim());
-                }
-            }
-
-            // Read body
-            StringBuilder body = new StringBuilder();
-            if (chunked) {
-                String chunkLine;
-                while ((chunkLine = reader.readLine()) != null) {
-                    int chunkSize;
-                    try { chunkSize = Integer.parseInt(chunkLine.trim(), 16); } catch (NumberFormatException e) { continue; }
-                    if (chunkSize == 0) break;
-                    char[] buf = new char[chunkSize];
-                    int totalRead = 0;
-                    while (totalRead < chunkSize) {
-                        int r = reader.read(buf, totalRead, chunkSize - totalRead);
-                        if (r == -1) break;
-                        totalRead += r;
-                    }
-                    body.append(buf, 0, totalRead);
-                    reader.readLine(); // consume trailing CRLF
-                }
-            } else {
-                char[] buf = new char[4096];
-                int read;
-                while ((read = reader.read(buf)) != -1) {
-                    body.append(buf, 0, read);
-                }
-            }
-
-            if (statusCode == 200) {
-                String result = parseGoogleResponse(body.toString());
+            if (response.status() == 200) {
+                String result = parseGoogleResponse(body);
                 FTBQuestTranslator.LOGGER.info("Google DoH bypass SUCCESSFUL via IP {} (response: {} chars)", ip, body.length());
                 return result;
             }
 
-            FTBQuestTranslator.LOGGER.warn("DoH raw socket returned {} (body: {})", statusCode,
-                    body.length() > 200 ? body.substring(0, 200) : body.toString());
-            throw new Exception("DoH request returned " + statusCode);
+            FTBQuestTranslator.LOGGER.warn("DoH raw socket returned {} (body: {})", response.status(),
+                    body.length() > 200 ? body.substring(0, 200) : body);
+            throw new Exception("DoH request returned " + response.status());
         } finally {
             socket.close();
         }
@@ -221,9 +203,10 @@ public class GoogleTranslateProvider implements TranslationProvider {
             }
             return result.toString();
         } catch (Exception e) {
+            // Never return the raw body as a "translation": the caller tries the next route instead.
             FTBQuestTranslator.LOGGER.error("Failed to parse Google Translate response: {} | raw: {}", e.getMessage(),
                     json.length() > 300 ? json.substring(0, 300) + "..." : json);
-            return json;
+            return null;
         }
     }
 
@@ -233,22 +216,18 @@ public class GoogleTranslateProvider implements TranslationProvider {
     @Override
     public CompletableFuture<Boolean> checkConnectionAsync() {
         return CompletableFuture.supplyAsync(() -> {
-            String directUrl = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=test";
-            try {
-                HttpRequest request = HttpRequest.newBuilder().uri(URI.create(directUrl)).header("User-Agent", "Mozilla/5.0").timeout(Duration.ofSeconds(5)).GET().build();
-                HttpResponse<String> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
-                if (response.statusCode() == 200) return true;
-            } catch (Exception e) { /* Direct failed */ }
-            try {
-                String result = translateViaDoH("test", "en");
-                if (result != null && !result.isEmpty()) return true;
-            } catch (Exception e) { /* DoH failed */ }
-            try {
-                String proxyUrl = PROXY_FALLBACKS[1] + URLEncoder.encode(directUrl, StandardCharsets.UTF_8);
-                HttpRequest request = HttpRequest.newBuilder().uri(URI.create(proxyUrl)).header("User-Agent", "Mozilla/5.0").timeout(Duration.ofSeconds(5)).GET().build();
-                HttpResponse<String> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
-                if (response.statusCode() == 200) return true;
-            } catch (Exception e) { /* All failed */ }
+            for (String client : CLIENTS) {
+                String directUrl = String.format(API_URL, client, "en", "test");
+                try {
+                    HttpRequest request = HttpRequest.newBuilder().uri(URI.create(directUrl)).header("User-Agent", USER_AGENT).timeout(Duration.ofSeconds(4)).GET().build();
+                    HttpResponse<String> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+                    if (response.statusCode() == 200) return true;
+                } catch (Exception e) { /* Direct failed for this client */ }
+                try {
+                    String result = translateViaDoH("test", "en", client);
+                    if (result != null && !result.isEmpty()) return true;
+                } catch (Exception e) { /* DoH failed for this client */ }
+            }
             return false;
         }, QuestTranslationManager.HTTP_EXECUTOR);
     }
@@ -265,39 +244,40 @@ public class GoogleTranslateProvider implements TranslationProvider {
         return SUPPORTED_LANGUAGES.contains(apiCode.split("-")[0]);
     }
 
+    @Override
+    public int packedRequestLimit() { return PACKED_REQUEST_LIMIT; }
+
     /**
-     * Batch translate: join all texts with newline, send 1 request, split result back.
-     * Google Translate preserves newlines in translation, making this reliable and fast.
+     * Batch translate: join all texts with a separator line, send 1 request, split the result back.
+     * If Google drops or translates a separator, each half is retried on its own, one request
+     * after another, so a bad split never turns into a burst of parallel requests.
      */
     @Override
-    public CompletableFuture<java.util.List<String>> translateAll(java.util.List<String> texts, String targetLang) {
-        if (texts.isEmpty()) return CompletableFuture.completedFuture(java.util.List.of());
-        if (texts.size() == 1) return translate(texts.get(0), targetLang).thenApply(java.util.List::of);
-        String SEPARATOR = "\n\u2588\n"; // Using block character as unique separator
-        String combined = String.join(SEPARATOR, texts);
-        return translate(combined, targetLang).thenApply(result -> {
-            // Try splitting by the separator (may be translated or preserved)
-            String[] parts = result.split("\\s*\u2588\\s*", -1);
-            if (parts.length == texts.size()) {
-                java.util.List<String> results = new java.util.ArrayList<>();
-                for (String part : parts) results.add(part.trim());
+    public CompletableFuture<List<String>> translateAll(List<String> texts, String targetLang) {
+        if (texts.isEmpty()) return CompletableFuture.completedFuture(List.of());
+        if (texts.size() == 1) return translate(texts.get(0), targetLang).thenApply(List::of);
+        return translate(String.join(SEPARATOR, texts), targetLang).thenCompose(result -> {
+            List<String> parts = split(result, texts.size());
+            if (parts != null) return CompletableFuture.completedFuture(parts);
+            FTBQuestTranslator.LOGGER.warn("Google batch split failed for {} texts, retrying in two halves", texts.size());
+            int middle = texts.size() / 2;
+            List<String> firstHalf = List.copyOf(texts.subList(0, middle));
+            List<String> secondHalf = List.copyOf(texts.subList(middle, texts.size()));
+            return translateAll(firstHalf, targetLang).thenCompose(first -> translateAll(secondHalf, targetLang).thenApply(second -> {
+                List<String> results = new ArrayList<>(first);
+                results.addAll(second);
                 return results;
-            }
-            // Fallback: try splitting by newline alone
-            parts = result.split("\\n", -1);
-            if (parts.length == texts.size()) {
-                java.util.List<String> results = new java.util.ArrayList<>();
-                for (String part : parts) results.add(part.trim());
-                return results;
-            }
-            // Last resort: parallel individual requests
-            FTBQuestTranslator.LOGGER.warn("Google batch split failed (expected {} got {}), falling back to individual requests", texts.size(), parts.length);
-            java.util.List<CompletableFuture<String>> futures = new java.util.ArrayList<>();
-            for (String text : texts) futures.add(translate(text, targetLang));
-            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
-            java.util.List<String> results = new java.util.ArrayList<>();
-            for (CompletableFuture<String> f : futures) results.add(f.join());
-            return results;
+            }));
         });
+    }
+
+    /** Splits by the separator (kept or reformatted by Google), then by plain newlines; null if the count differs. */
+    private static List<String> split(String result, int expected) {
+        String[] parts = result.split("\\s*\u2588\\s*", -1);
+        if (parts.length != expected) parts = result.split("\\n", -1);
+        if (parts.length != expected) return null;
+        List<String> results = new ArrayList<>(parts.length);
+        for (String part : parts) results.add(part.trim());
+        return results;
     }
 }

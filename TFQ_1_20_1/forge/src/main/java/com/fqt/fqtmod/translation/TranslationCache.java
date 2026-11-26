@@ -7,8 +7,6 @@ import com.google.gson.reflect.TypeToken;
 import net.minecraft.client.Minecraft;
 
 import java.io.File;
-import java.io.FileReader;
-import java.io.FileWriter;
 import java.lang.reflect.Type;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -54,16 +52,30 @@ public class TranslationCache {
 
     private void load() {
         if (cacheFile.exists()) {
-            try (FileReader reader = new FileReader(cacheFile)) {
+            try (java.io.Reader reader = JsonFiles.read(cacheFile)) {
                 Type type = new TypeToken<Map<String, String>>(){}.getType();
                 Map<String, String> loaded = GSON.fromJson(reader, type);
                 if (loaded != null) {
                     cache.putAll(loaded);
                 }
+                dropLostTranslations();
                 FTBQuestTranslator.LOGGER.info("Loaded {} translations from cache.", cache.size());
             } catch (Exception e) {
                 FTBQuestTranslator.LOGGER.error("Failed to load translation cache: {}", e.getMessage());
             }
+        }
+    }
+
+    /** Translations that older versions saved without their letters (see JsonFiles) are translated again. */
+    private void dropLostTranslations() {
+        int before = cache.size();
+        cache.entrySet().removeIf(entry -> {
+            int split = entry.getKey().indexOf(':');
+            return JsonFiles.lostToEncoding(entry.getValue(), split < 0 ? entry.getKey() : entry.getKey().substring(split + 1));
+        });
+        if (cache.size() < before) {
+            FTBQuestTranslator.LOGGER.warn("Dropped {} cached translations saved without their letters by an older version", before - cache.size());
+            scheduleSave();
         }
     }
 
@@ -73,9 +85,7 @@ public class TranslationCache {
             if (pendingSaveTask != null && !pendingSaveTask.isDone()) {
                 pendingSaveTask.cancel(false);
             }
-            try (FileWriter writer = new FileWriter(cacheFile)) {
-                GSON.toJson(cache, writer);
-            }
+            JsonFiles.write(cacheFile, GSON.toJson(cache));
             isDirty.set(false);
             FTBQuestTranslator.LOGGER.info("Translation cache saved to disk.");
         } catch (Exception e) {
@@ -85,10 +95,8 @@ public class TranslationCache {
 
     private synchronized void scheduleSave() {
         isDirty.set(true);
-        if (pendingSaveTask != null && !pendingSaveTask.isDone()) {
-            pendingSaveTask.cancel(false);
-        }
-        // Save 5 seconds after the last cache modification
+        // Save within 5 seconds of the first unsaved change instead of postponing it on every change.
+        if (pendingSaveTask != null && !pendingSaveTask.isDone()) return;
         pendingSaveTask = saveExecutor.schedule(this::flush, 5, TimeUnit.SECONDS);
     }
 

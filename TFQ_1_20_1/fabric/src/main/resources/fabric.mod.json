@@ -23,9 +23,9 @@
   ],
   "depends": {
     "fabricloader": ">=${loader_version}",
-    "minecraft": "~${minecraft_version}",
+    "minecraft": "${minecraft_version}",
     "java": ">=17",
-    "ftbquests": "*",
-    "ftblibrary": "*"
+    "ftbquests": ">=2001.4.2",
+    "ftblibrary": ">=2001.2.1"
   }
 }

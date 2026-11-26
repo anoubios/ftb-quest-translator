@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.fqt.fqtmod.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "LanguageEntryMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "plugin": "com.fqt.fqtmod.bootstrap.TFQMixinPlugin"
+}

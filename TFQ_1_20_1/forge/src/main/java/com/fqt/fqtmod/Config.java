@@ -68,6 +68,10 @@ public class Config {
             .comment("Speed rate for TTS voice (e.g. 1.0 is normal). MIN: 0.1, MAX: 5.0")
             .defineInRange("ttsRate", 1.0, 0.1, 5.0);
 
+    public static final ForgeConfigSpec.BooleanValue REMEMBER_BATCH_TRANSLATION_STATE = BUILDER
+            .comment("Remember batch translate state when rejoining world or restarting Minecraft.")
+            .define("rememberBatchTranslationState", true);
+
     static final ForgeConfigSpec SPEC = BUILDER.build();
 
     public enum TranslationProvider {

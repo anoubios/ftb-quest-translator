@@ -2,6 +2,7 @@ package com.fqt.fqtmod;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonParseException;
 import com.mojang.logging.LogUtils;
 import org.slf4j.Logger;
 
@@ -31,9 +32,8 @@ public class FabricConfig {
                 save(); // Create default
                 LOGGER.info("Default config created at {}", CONFIG_PATH);
             }
-        } catch (IOException e) {
+        } catch (IOException | JsonParseException e) {
             LOGGER.error("Failed to load config: {}", e.getMessage());
-            data = new ConfigData();
         }
     }
 
@@ -158,6 +158,14 @@ public class FabricConfig {
         save();
     }
 
+    public static boolean isRememberBatchTranslationState() {
+        return data.rememberBatchTranslationState;
+    }
+    public static void setRememberBatchTranslationState(boolean v) {
+        data.rememberBatchTranslationState = v;
+        save();
+    }
+
     public enum TranslationProvider {
         AUTO,
         GOOGLE,
@@ -180,5 +188,6 @@ public class FabricConfig {
         public int translationAnimationDuration = 5000;
         public double ttsPitch = 1.0;
         public double ttsRate = 1.0;
+        public boolean rememberBatchTranslationState = true;
     }
 }

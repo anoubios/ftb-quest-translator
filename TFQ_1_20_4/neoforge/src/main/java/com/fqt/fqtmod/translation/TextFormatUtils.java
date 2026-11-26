@@ -16,10 +16,13 @@ import java.util.regex.Pattern;
  * - §#RRGGBB and &#RRGGBB hex color codes
  * - {image:...} lines (preserved, not translated)
  * - {@pagebreak} lines (preserved, not translated)
- * - JSON text components [{...}] and {...} (preserved, not translated)
+ * - JSON text components (translate visible literals while preserving their structure)
  * - {open_url:...} and other {key:value} substitutes (preserved, not translated)
  */
 public class TextFormatUtils {
+
+    /** Bump when cached JSON component translations need to be reconsidered. */
+    public static final int JSON_COMPONENT_TRANSLATION_VERSION = 1;
 
     // Pattern for a single formatting code: §x, &x, §#RRGGBB, &#RRGGBB
     // Also captures FTB tags {image:...}, {@pagebreak}, {open_url:...}
@@ -109,14 +112,23 @@ public class TextFormatUtils {
     }
 
     public static boolean shouldSkipLine(String line) {
+        if (line != null && isJsonComponent(line.trim())) return !hasRenderableJsonText(line);
+        return shouldSkipLiteralLine(line);
+    }
+
+    static boolean shouldSkipLiteralLine(String line) {
         if (line == null) return true;
         String trimmed = line.trim();
         if (trimmed.isEmpty()) return true;
         if (trimmed.equals("{@pagebreak}")) return true;
-        if (isJsonComponent(trimmed)) return true;
         String stripped = stripAllFormatting(trimmed);
         if (stripped.trim().isEmpty()) return true;
         return false;
+    }
+
+    /** True only for JSON components with visible literals that can be translated safely. */
+    public static boolean hasRenderableJsonText(String text) {
+        return JsonComponentTranslation.hasRenderableText(text);
     }
 
     /**
@@ -141,6 +153,11 @@ public class TextFormatUtils {
     }
 
     public static String resolveTranslationKeys(String text) {
+        if (text != null && isJsonComponent(text.trim())) return JsonComponentTranslation.resolveTranslationKeys(text);
+        return resolveLiteralTranslationKeys(text);
+    }
+
+    static String resolveLiteralTranslationKeys(String text) {
         if (text == null || text.isEmpty()) return text;
         java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\{([A-Za-z0-9_\\.-]+)\\}").matcher(text);
         StringBuffer sb = new StringBuffer();
@@ -162,7 +179,17 @@ public class TextFormatUtils {
     }
 
     public static TranslatableText prepareForTranslation(String rawText, String targetLang) {
-        if (shouldSkipLine(rawText)) {
+        if (rawText != null && isJsonComponent(rawText.trim())) {
+            JsonComponentTranslation json = JsonComponentTranslation.prepare(rawText, targetLang);
+            boolean skip = json == null || json.getTextsForTranslation().isEmpty();
+            return new TranslatableText(rawText, List.of(), skip, java.util.Map.of(), json);
+        }
+        return prepareLiteralForTranslation(rawText, targetLang);
+    }
+
+    /** Apply ordinary formatting/glossary protection to one literal inside a component. */
+    static TranslatableText prepareLiteralForTranslation(String rawText, String targetLang) {
+        if (shouldSkipLiteralLine(rawText)) {
             return new TranslatableText(rawText, java.util.List.of(), true, java.util.Map.of());
         }
         java.util.List<FormatSegment> segments = parseSegments(rawText);
@@ -203,6 +230,7 @@ public class TextFormatUtils {
 
     public static List<TranslatableText> prepareDescriptionForTranslation(List<String> rawDescription, String targetLang) {
         List<TranslatableText> result = new ArrayList<>();
+        if (rawDescription == null) return result;
         for (String line : rawDescription) {
             result.add(prepareForTranslation(line, targetLang));
         }
@@ -213,10 +241,17 @@ public class TextFormatUtils {
             String original,
             List<FormatSegment> segments,
             boolean skip,
-            java.util.Map<Integer, String> glossaryMap
+            java.util.Map<Integer, String> glossaryMap,
+            JsonComponentTranslation jsonComponent
     ) {
+        public TranslatableText(String original, List<FormatSegment> segments, boolean skip,
+                                java.util.Map<Integer, String> glossaryMap) {
+            this(original, segments, skip, glossaryMap, null);
+        }
+
         public List<String> getTextsForTranslation() {
             if (skip) return List.of();
+            if (jsonComponent != null) return jsonComponent.getTextsForTranslation();
             
             StringBuilder masked = new StringBuilder();
             int mIndex = 0;
@@ -241,18 +276,15 @@ public class TextFormatUtils {
             return List.of(result);
         }
 
-        public int getTranslatableCount() {
-            if (skip) return 0;
-            return getTextsForTranslation().size();
-        }
 
         public String reconstruct(List<String> translatedTexts) {
             if (skip || translatedTexts.isEmpty()) return original;
-            String translated = translatedTexts.get(0);
-
-            // Cleanup API tag corruption
-            translated = translated.replaceAll("\\{\\s*\\{\\s*m\\s*(\\d+)\\s*\\}\\s*\\}", "{{m$1}}");
-            translated = translated.replaceAll("\\{\\s*\\{\\s*g\\s*(\\d+)\\s*\\}\\s*\\}", "{{g$1}}");
+            if (jsonComponent != null) return jsonComponent.reconstruct(translatedTexts);
+            // Cleanup API tag corruption: lost or extra braces, spaces, look-alike letters.
+            String translated = repairMarkers(translatedTexts.get(0));
+            // FTB Quests rejects a whole line with an unexpected '{' or '}' ("Invalid formatting!"),
+            // so drop braces the translator left behind unless the source text had its own.
+            if (!hasLooseBraces(getTextsForTranslation())) translated = stripLooseBraces(translated);
 
             // Fix punctuation spacing caused by API
             translated = translated.replaceAll("\\{\\{m(\\d+)\\}\\}\\s+([.,!?:;])", "{{m$1}}$2");
@@ -290,21 +322,49 @@ public class TextFormatUtils {
             return finalStr;
         }
 
-        public String reconstruct(String translated) {
-            return reconstruct(List.of(translated));
+    }
+
+
+    /** Our own markers, as sent: {{m0}} for formatting, {{g0}} for glossary terms. */
+    private static final Pattern MARKER = Pattern.compile("\\{\\{[mg]\\d+\\}\\}");
+    /**
+     * A marker as translators return it: braces may be lost, doubled or full-width, spaces added,
+     * and the letter swapped for its Cyrillic look-alike (e.g. "{{g0}", "{ {m1} }", "{{г0}}").
+     */
+    private static final Pattern DAMAGED_MARKER = Pattern.compile(
+            "[{｛](?:\\s*[{｛])?\\s*([mMgGмМгГ])\\s*(\\d+)\\s*[}｝](?:\\s*[}｝])?");
+
+    static String repairMarkers(String text) {
+        Matcher matcher = DAMAGED_MARKER.matcher(text);
+        StringBuilder result = new StringBuilder();
+        while (matcher.find()) {
+            char letter = Character.toLowerCase(matcher.group(1).charAt(0));
+            String kind = letter == 'm' || letter == 'м' ? "m" : "g";
+            matcher.appendReplacement(result, Matcher.quoteReplacement("{{" + kind + matcher.group(2) + "}}"));
         }
+        matcher.appendTail(result);
+        return result.toString();
     }
 
-    private static String getLeadingWhitespace(String s) {
-        int i = 0;
-        while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++;
-        return s.substring(0, i);
+    private static boolean hasLooseBraces(List<String> source) {
+        for (String text : source) {
+            String withoutMarkers = MARKER.matcher(text).replaceAll("");
+            if (withoutMarkers.indexOf('{') >= 0 || withoutMarkers.indexOf('}') >= 0) return true;
+        }
+        return false;
     }
 
-    private static String getTrailingWhitespace(String s) {
-        int i = s.length();
-        while (i > 0 && Character.isWhitespace(s.charAt(i - 1))) i--;
-        return s.substring(i);
+    /** Removes every brace that is not part of an intact marker. */
+    static String stripLooseBraces(String text) {
+        Matcher marker = MARKER.matcher(text);
+        StringBuilder result = new StringBuilder();
+        int position = 0;
+        while (marker.find()) {
+            result.append(text.substring(position, marker.start()).replaceAll("[{}｛｝]", "")).append(marker.group());
+            position = marker.end();
+        }
+        result.append(text.substring(position).replaceAll("[{}｛｝]", ""));
+        return result.toString();
     }
 
     /**

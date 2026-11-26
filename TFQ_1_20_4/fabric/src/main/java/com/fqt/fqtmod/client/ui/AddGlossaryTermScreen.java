@@ -84,9 +84,6 @@ public class AddGlossaryTermScreen extends BaseScreen {
 
         saveBtn = new SimpleButton(this, Component.empty(), dev.ftb.mods.ftblibrary.icon.Color4I.empty(), (b, mb) -> {
             if (!originalValue.isEmpty() && !translatedValue.isEmpty()) {
-                if (isEditing && !originalValue.equals(termToEdit.original)) {
-                    GlossaryManager.getInstance().getGlossary().remove(termToEdit);
-                }
                 if (isEditing) {
                     termToEdit.original = originalValue;
                     termToEdit.translated = translatedValue;

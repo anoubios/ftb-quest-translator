@@ -2,6 +2,7 @@ package com.fqt.fqtmod;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonParseException;
 import com.mojang.logging.LogUtils;
 import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.Logger;
@@ -27,9 +28,8 @@ public class SecretsConfig {
             } else {
                 save();
             }
-        } catch (IOException e) {
+        } catch (IOException | JsonParseException e) {
             LOGGER.error("Failed to load secrets config: {}", e.getMessage());
-            data = new SecretData();
         }
     }
 

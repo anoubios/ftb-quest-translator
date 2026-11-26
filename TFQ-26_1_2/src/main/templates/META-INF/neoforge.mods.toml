@@ -1,0 +1,45 @@
+modLoader="javafml"
+loaderVersion="[10,)"
+license="${mod_license}"
+
+[[mods]]
+modId="${mod_id}"
+version="${mod_version}"
+displayName="${mod_name}"
+description='''
+Translate FTB Quests titles, subtitles and descriptions in-game.
+Includes text-to-speech, batch translation, per-world caches and a custom glossary.
+'''
+
+[[mixins]]
+config="ftbquesttransl.mixins.json"
+
+[[dependencies.${mod_id}]]
+modId="neoforge"
+type="required"
+versionRange="[${neo_version},26.2)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.${mod_id}]]
+modId="minecraft"
+type="required"
+versionRange="${minecraft_version_range}"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.${mod_id}]]
+modId="ftbquests"
+type="required"
+reason="Translation buttons integrate with FTB Quests"
+versionRange="[${ftb_quests_version},26.1.3)"
+ordering="AFTER"
+side="CLIENT"
+
+[[dependencies.${mod_id}]]
+modId="ftblibrary"
+type="required"
+reason="Required for the quest translation interface"
+versionRange="[${ftb_library_version},26.1.3)"
+ordering="AFTER"
+side="CLIENT"

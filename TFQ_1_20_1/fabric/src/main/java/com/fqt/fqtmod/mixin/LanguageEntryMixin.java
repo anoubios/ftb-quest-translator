@@ -27,18 +27,49 @@ public abstract class LanguageEntryMixin {
         Class<?> c = this.getClass();
         while (c != null && c != Object.class) {
             for (java.lang.reflect.Field f : c.getDeclaredFields()) {
-                if (f.getType() != String.class) continue;
-                String name = f.getName();
-                if (name.startsWith("ftbquesttransl$")) continue;
+                if (f.getName().startsWith("ftbquesttransl$")) continue;
                 try {
                     f.setAccessible(true);
                     Object v = f.get(this);
-                    if (!(v instanceof String s)) continue;
-                    String lower = s.toLowerCase(java.util.Locale.ROOT);
-                    if (!s.equals(lower)) continue;
-                    if (!lower.matches("^[a-z]{2,4}(_[a-z]{2,4})?$")) continue;
-                    ftbquesttransl$cachedLangCode = lower;
-                    return ftbquesttransl$cachedLangCode;
+                    if (v == null) continue;
+
+                    String extracted = null;
+                    if (v instanceof String s) {
+                        extracted = s;
+                    } else {
+                        // Check if object has code() or getCode() method or field 'code'
+                        for (java.lang.reflect.Method m : v.getClass().getDeclaredMethods()) {
+                            if ((m.getName().equals("code") || m.getName().equals("getCode") || m.getName().equals("getLanguageCode"))
+                                    && m.getParameterCount() == 0 && m.getReturnType() == String.class) {
+                                m.setAccessible(true);
+                                extracted = (String) m.invoke(v);
+                                break;
+                            }
+                        }
+                        if (extracted == null) {
+                            for (java.lang.reflect.Field vf : v.getClass().getDeclaredFields()) {
+                                if (vf.getType() == String.class) {
+                                    vf.setAccessible(true);
+                                    Object sf = vf.get(v);
+                                    if (sf instanceof String s) {
+                                        String lower = s.toLowerCase(java.util.Locale.ROOT);
+                                        if (lower.matches("^[a-z]{2,4}(_[a-z]{2,4})?$")) {
+                                            extracted = s;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (extracted != null) {
+                        String lower = extracted.toLowerCase(java.util.Locale.ROOT);
+                        if (lower.matches("^[a-z]{2,4}(_[a-z]{2,4})?$")) {
+                            ftbquesttransl$cachedLangCode = lower;
+                            return ftbquesttransl$cachedLangCode;
+                        }
+                    }
                 } catch (Throwable ignored) {
                 }
             }

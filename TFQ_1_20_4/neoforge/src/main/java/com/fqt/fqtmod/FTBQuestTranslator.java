@@ -2,7 +2,6 @@ package com.fqt.fqtmod;
 
 import com.mojang.logging.LogUtils;
 import net.neoforged.bus.api.IEventBus;
-import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
 import org.slf4j.Logger;
@@ -16,4 +15,5 @@ public class FTBQuestTranslator {
         net.neoforged.fml.ModLoadingContext.get().registerConfig(ModConfig.Type.CLIENT, Config.SPEC);
         LOGGER.info("FTB Quest Translator loaded!");
     }
+
 }

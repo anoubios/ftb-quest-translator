@@ -15,6 +15,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Central manager for quest translation state.
@@ -44,6 +45,7 @@ public class QuestTranslationManager {
     private long translationTime = 0;
     private boolean connectionError = false;
     private Runnable onTranslationComplete = null;
+    private final AtomicLong requestGeneration = new AtomicLong();
 
     public long getTranslationTime() { return translationTime; }
 
@@ -130,11 +132,6 @@ public class QuestTranslationManager {
         return googleProvider;
     }
 
-    public String getActiveAutoProviderName() {
-        if (FabricConfig.getTranslationProvider() != FabricConfig.TranslationProvider.AUTO) return getProvider().getName();
-        for (ProviderEntry entry : autoChain) { Boolean available = providerAvailability.get(entry.name); if (available == null || available) return entry.provider.getName(); }
-        return googleProvider.getName();
-    }
 
     private void probeProvidersAsync() {
         lastProbeTime = System.currentTimeMillis();
@@ -165,6 +162,7 @@ public class QuestTranslationManager {
             description = resDesc;
         }
 
+        long requestId = requestGeneration.incrementAndGet();
         activeQuestId = questId; isTranslating = true; isTranslated = false; onTranslationComplete = onComplete;
         String targetLang = getTargetLanguage(); TranslationProvider provider = getProvider(); TranslationCache cache = TranslationCache.getInstance(); boolean useCache = FabricConfig.isEnableCaching();
         FTBQuestTranslator.LOGGER.info("Starting translation to '{}' using {} for quest {}", targetLang, provider.getName(), Long.toHexString(questId));
@@ -176,29 +174,55 @@ public class QuestTranslationManager {
         collectTexts(titlePrep, 0, allTexts, textMapping); collectTexts(subtitlePrep, 1, allTexts, textMapping);
         for (int d = 0; d < descPreps.size(); d++) collectTexts(descPreps.get(d), d + 2, allTexts, textMapping);
         // Nothing to translate (all formatting codes or empty text)
-        if (allTexts.isEmpty()) { translatedTitle = title; translatedSubtitle = subtitle; translatedDescription = new ArrayList<>(description); isTranslating = false; isTranslated = true; translationTime = System.currentTimeMillis(); FTBQuestTranslator.LOGGER.warn("No translatable text found for quest {} (title skip={}, subtitle skip={})", Long.toHexString(questId), titlePrep.skip(), subtitlePrep.skip()); if (onTranslationComplete != null) Minecraft.getInstance().execute(onTranslationComplete); return; }
+        if (allTexts.isEmpty()) { translatedTitle = title; translatedSubtitle = subtitle; translatedDescription = description == null ? new ArrayList<>() : new ArrayList<>(description); isTranslating = false; isTranslated = true; translationTime = System.currentTimeMillis(); FTBQuestTranslator.LOGGER.warn("No translatable text found for quest {} (title skip={}, subtitle skip={})", Long.toHexString(questId), titlePrep.skip(), subtitlePrep.skip()); notifyTranslationComplete(requestId); return; }
         FTBQuestTranslator.LOGGER.info("Prepared {} text segments for translation", allTexts.size());
-        if (useCache) { boolean allCached = true; List<String> cachedTranslations = new ArrayList<>(); for (String text : allTexts) { String cached = cache.get(text, targetLang); if (cached != null) cachedTranslations.add(cached); else { allCached = false; break; } } if (allCached) { applyTranslations(cachedTranslations, textMapping, titlePrep, subtitlePrep, descPreps, title, subtitle); isTranslating = false; isTranslated = true; translationTime = System.currentTimeMillis(); FTBQuestTranslator.LOGGER.info("Translation loaded from cache"); if (onTranslationComplete != null) Minecraft.getInstance().execute(onTranslationComplete); return; } }
-        executeTranslation(provider, allTexts, textMapping, titlePrep, subtitlePrep, descPreps, title, subtitle, targetLang, useCache, cache);
+        if (useCache) { boolean allCached = true; List<String> cachedTranslations = new ArrayList<>(); for (String text : allTexts) { String cached = cache.get(text, targetLang); if (cached != null) cachedTranslations.add(cached); else { allCached = false; break; } } if (allCached) { applyTranslations(cachedTranslations, textMapping, titlePrep, subtitlePrep, descPreps, title, subtitle); isTranslating = false; isTranslated = true; translationTime = System.currentTimeMillis(); FTBQuestTranslator.LOGGER.info("Translation loaded from cache"); notifyTranslationComplete(requestId); return; } }
+        executeTranslation(requestId, provider, allTexts, textMapping, titlePrep, subtitlePrep, descPreps, title, subtitle, targetLang, useCache, cache);
     }
 
-    private void executeTranslation(TranslationProvider provider, List<String> allTexts, List<int[]> textMapping, TextFormatUtils.TranslatableText titlePrep, TextFormatUtils.TranslatableText subtitlePrep, List<TextFormatUtils.TranslatableText> descPreps, String title, String subtitle, String targetLang, boolean useCache, TranslationCache cache) {
+    private void notifyTranslationComplete(long requestId) {
+        Runnable callback = onTranslationComplete;
+        if (callback != null) Minecraft.getInstance().execute(() -> {
+            if (requestGeneration.get() == requestId) callback.run();
+        });
+    }
+
+    private void executeTranslation(long requestId, TranslationProvider provider, List<String> allTexts, List<int[]> textMapping, TextFormatUtils.TranslatableText titlePrep, TextFormatUtils.TranslatableText subtitlePrep, List<TextFormatUtils.TranslatableText> descPreps, String title, String subtitle, String targetLang, boolean useCache, TranslationCache cache) {
         provider.translateAll(allTexts, targetLang)
                 .thenAccept(translatedTexts -> {
+                    Minecraft.getInstance().execute(() -> {
+                    if (requestGeneration.get() != requestId) return;
                     try {
                         boolean anyTranslated = false; for (int i = 0; i < allTexts.size(); i++) { if (!allTexts.get(i).equals(translatedTexts.get(i))) { anyTranslated = true; break; } }
-                        if (!anyTranslated && FabricConfig.getTranslationProvider() == FabricConfig.TranslationProvider.AUTO) { TranslationProvider next = getNextAutoProvider(provider); if (next != null) { FTBQuestTranslator.LOGGER.info("Provider {} returned no translations, retrying with {}", provider.getName(), next.getName()); executeTranslation(next, allTexts, textMapping, titlePrep, subtitlePrep, descPreps, title, subtitle, targetLang, useCache, cache); return; } }
+                        if (!anyTranslated && FabricConfig.getTranslationProvider() == FabricConfig.TranslationProvider.AUTO) {
+                            TranslationProvider next = getNextAutoProvider(provider);
+                            if (next != null) {
+                                FTBQuestTranslator.LOGGER.info("Provider {} returned no translations, retrying with {}", provider.getName(), next.getName());
+                                executeTranslation(requestId, next, allTexts, textMapping, titlePrep, subtitlePrep, descPreps, title, subtitle, targetLang, useCache, cache);
+                                return;
+                            }
+                            FTBQuestTranslator.LOGGER.warn("All AUTO providers returned no translations for quest {}", Long.toHexString(activeQuestId));
+                            isTranslating = false;
+                            clearTranslation();
+                            connectionError = true;
+                            return;
+                        }
                         if (useCache) { for (int i = 0; i < allTexts.size(); i++) { String original = allTexts.get(i); String translated = translatedTexts.get(i); if (translated != null && !translated.isEmpty() && !original.equals(translated) && !translated.replace("?", "").trim().isEmpty()) cache.put(original, targetLang, translated); } }
                         applyTranslations(translatedTexts, textMapping, titlePrep, subtitlePrep, descPreps, title, subtitle);
                         isTranslated = true; isTranslating = false; connectionError = false; translationTime = System.currentTimeMillis();
                         FTBQuestTranslator.LOGGER.info("Translation complete via {}!", provider.getName());
                         FTBQuestTranslator.LOGGER.info("Translated title: '{}' | subtitle: '{}' | desc lines: {} | activeQuestId: {} | isTranslated: {}", translatedTitle, translatedSubtitle, translatedDescription != null ? translatedDescription.size() : 0, Long.toHexString(activeQuestId), isTranslated);
-                        if (onTranslationComplete != null) { FTBQuestTranslator.LOGGER.info("Running onTranslationComplete callback on render thread"); Minecraft.getInstance().execute(onTranslationComplete); } else { FTBQuestTranslator.LOGGER.warn("onTranslationComplete callback is NULL!"); }
-                    } catch (Exception e) { FTBQuestTranslator.LOGGER.error("Translation failed: {}", e.getMessage()); isTranslating = false; clearTranslation(); }
+                        if (onTranslationComplete != null) { FTBQuestTranslator.LOGGER.info("Running onTranslationComplete callback on render thread"); notifyTranslationComplete(requestId); } else { FTBQuestTranslator.LOGGER.warn("onTranslationComplete callback is NULL!"); }
+                    } catch (Exception e) { FTBQuestTranslator.LOGGER.error("Translation failed: {}", e.getMessage()); isTranslating = false; clearTranslation(); connectionError = true; }
+                    });
                 })
                 .exceptionally(ex -> {
-                    if (FabricConfig.getTranslationProvider() == FabricConfig.TranslationProvider.AUTO) { TranslationProvider next = getNextAutoProvider(provider); if (next != null) { FTBQuestTranslator.LOGGER.info("Retrying with {} after {} failed: {}", next.getName(), provider.getName(), ex.getMessage()); executeTranslation(next, allTexts, textMapping, titlePrep, subtitlePrep, descPreps, title, subtitle, targetLang, useCache, cache); return null; } }
-                    FTBQuestTranslator.LOGGER.error("Translation pipeline failed: {}", ex.getMessage()); isTranslating = false; clearTranslation(); return null;
+                    Minecraft.getInstance().execute(() -> {
+                        if (requestGeneration.get() != requestId) return;
+                        if (FabricConfig.getTranslationProvider() == FabricConfig.TranslationProvider.AUTO) { TranslationProvider next = getNextAutoProvider(provider); if (next != null) { FTBQuestTranslator.LOGGER.info("Retrying with {} after {} failed: {}", next.getName(), provider.getName(), ex.getMessage()); executeTranslation(requestId, next, allTexts, textMapping, titlePrep, subtitlePrep, descPreps, title, subtitle, targetLang, useCache, cache); return; } }
+                        FTBQuestTranslator.LOGGER.error("Translation pipeline failed: {}", ex.getMessage()); isTranslating = false; clearTranslation(); connectionError = true;
+                    });
+                    return null;
                 });
     }
 
@@ -211,13 +235,12 @@ public class QuestTranslationManager {
         if (titlePrep.skip()) translatedTitle = titlePrep.original(); if (subtitlePrep.skip()) translatedSubtitle = subtitlePrep.original() != null ? subtitlePrep.original() : originalSubtitle;
     }
 
-    public void clearTranslation() { activeQuestId = 0; translatedTitle = null; translatedSubtitle = null; translatedDescription = null; isTranslating = false; isTranslated = false; translationTime = 0; onTranslationComplete = null; }
+    public void clearTranslation() { requestGeneration.incrementAndGet(); activeQuestId = 0; translatedTitle = null; translatedSubtitle = null; translatedDescription = null; isTranslating = false; isTranslated = false; translationTime = 0; onTranslationComplete = null; }
     public boolean isActiveFor(long questId) { return isTranslated && activeQuestId == questId; }
     public boolean isTranslating() { return isTranslating; }
     public boolean isTranslated() { return isTranslated; }
     public boolean hasConnectionError() { return connectionError; }
     public TranslationProvider getActiveProvider() { return getProvider(); }
-    public long getActiveQuestId() { return activeQuestId; }
     public String getTranslatedTitle() { return translatedTitle; }
     public String getTranslatedSubtitle() { return translatedSubtitle; }
     public List<String> getTranslatedDescription() { return translatedDescription; }

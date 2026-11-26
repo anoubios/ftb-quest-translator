@@ -1,0 +1,93 @@
+plugins {
+    id 'java-library'
+    id 'maven-publish'
+    id 'net.neoforged.moddev' version '2.0.148'
+    id 'idea'
+}
+
+version = mod_version
+group = mod_group_id
+base.archivesName = "${mod_id}-${minecraft_version}-neoforge"
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+
+// The optional native verification harness never ships in the mod jar.
+if (providers.gradleProperty('portSmoke').isPresent()) {
+    sourceSets.main.java.srcDir 'porting/smoke/java'
+}
+
+repositories {
+    mavenCentral()
+    maven {
+        name = 'FTB'
+        url = 'https://maven.ftb.dev/releases'
+        content { includeGroup 'dev.ftb.mods' }
+    }
+}
+
+neoForge {
+    version = project.neo_version
+    runs {
+        client {
+            client()
+            if (providers.gradleProperty('portSmoke').isPresent()) {
+                gameDirectory = file('build/port-smoke-run')
+                systemProperty 'tfq.portSmoke', 'true'
+                systemProperty 'tfq.portSmokeOutput', file('porting/smoke-results').absolutePath
+                systemProperty 'mixin.debug.export', 'true'
+                programArguments.addAll '--width', '1280', '--height', '800'
+            }
+        }
+        server {
+            server()
+            programArgument '--nogui'
+        }
+        configureEach { logLevel = org.slf4j.event.Level.INFO }
+    }
+    mods {
+        "${mod_id}" { sourceSet(sourceSets.main) }
+    }
+}
+
+dependencies {
+    // Loader jars contain the common classes. Avoid also resolving duplicate common artifacts.
+    implementation("dev.ftb.mods:ftb-quests-neoforge:${ftb_quests_version}") { transitive = false }
+    implementation("dev.ftb.mods:ftb-library-neoforge:${ftb_library_version}") { transitive = false }
+    runtimeOnly("dev.ftb.mods:ftb-teams-neoforge:${ftb_teams_version}") { transitive = false }
+    // FTB Library embeds JSON5 for production; its classes are also needed in development.
+    implementation 'de.marhali:json5-java:3.0.0'
+    jarJar(implementation('javazoom:jlayer')) {
+        version {
+            strictly '[1.0.1,2.0)'
+            prefer '1.0.1'
+        }
+    }
+}
+
+var generateModMetadata = tasks.register('generateModMetadata', ProcessResources) {
+    var properties = [minecraft_version: minecraft_version,
+        minecraft_version_range: minecraft_version_range, neo_version: neo_version,
+        mod_id: mod_id, mod_name: mod_name, mod_license: mod_license, mod_version: mod_version,
+        ftb_quests_version: ftb_quests_version, ftb_library_version: ftb_library_version]
+    inputs.properties properties
+    expand properties
+    from 'src/main/templates'
+    into 'build/generated/sources/modMetadata'
+}
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
+
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+tasks.named('jar', Jar) {
+    includeEmptyDirs = false
+    exclude 'com/fqt/fqtmod/smoke/**'
+    manifest { attributes('Implementation-Title': mod_name, 'Implementation-Version': mod_version) }
+}
+publishing {
+    publications {
+        mavenJava(MavenPublication) { from components.java }
+    }
+}
+idea.module {
+    downloadSources = true
+    downloadJavadoc = true
+}

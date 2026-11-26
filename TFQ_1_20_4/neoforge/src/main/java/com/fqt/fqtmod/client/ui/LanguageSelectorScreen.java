@@ -1,27 +1,26 @@
 package com.fqt.fqtmod.client.ui;
 
+import com.fqt.fqtmod.translation.QuestTranslationManager;
 import dev.ftb.mods.ftblibrary.icon.Icons;
-import dev.ftb.mods.ftblibrary.ui.*;
-import dev.ftb.mods.ftblibrary.ui.input.MouseButton;
-import net.minecraft.client.gui.GuiGraphics;
+import dev.ftb.mods.ftblibrary.ui.BaseScreen;
+import dev.ftb.mods.ftblibrary.ui.Panel;
 import net.minecraft.network.chat.Component;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
-public class LanguageSelectorScreen extends BaseScreen {
+/** Language picker. In target mode the first row follows the Minecraft language; otherwise it means every language. */
+public class LanguageSelectorScreen extends PickerScreen {
     private static final Map<String, String> LANGUAGES = new LinkedHashMap<>();
     static {
         LANGUAGES.put("en", "English");
-        LANGUAGES.put("uk", "Ukrainian");
+        LANGUAGES.put("uk", "Українська");
         LANGUAGES.put("ru", "Russian");
         LANGUAGES.put("es", "Spanish");
         LANGUAGES.put("fr", "French");
         LANGUAGES.put("de", "German");
-        LANGUAGES.put("pl", "Polish");
+        LANGUAGES.put("pl", "Polski");
         LANGUAGES.put("ja", "Japanese");
         LANGUAGES.put("zh", "Chinese (Simplified)");
         LANGUAGES.put("zh-TW", "Chinese (Traditional)");
@@ -142,148 +141,52 @@ public class LanguageSelectorScreen extends BaseScreen {
         LANGUAGES.put("zu", "Zulu");
     }
 
-    private final BaseScreen parent;
+    public static String languageName(String code) {
+        if (code == null || code.isBlank()) return "";
+        return LANGUAGES.getOrDefault(code, code.toUpperCase(java.util.Locale.ROOT));
+    }
+
     private final Consumer<String> onSelect;
-    private TextBox searchBox;
-    private LangListPanel listPanel;
-    private PanelScrollBar scrollBar;
-    private String filterText = "";
+    private final boolean targetLanguageMode;
 
     public LanguageSelectorScreen(BaseScreen parent, Consumer<String> onSelect) {
-        this.parent = parent;
+        this(parent, onSelect, false);
+    }
+
+    public LanguageSelectorScreen(BaseScreen parent, Consumer<String> onSelect, boolean targetLanguageMode) {
+        super(parent);
         this.onSelect = onSelect;
+        this.targetLanguageMode = targetLanguageMode;
     }
 
-    @Override
-    public boolean onInit() {
-        return setFullscreen();
-    }
+    @Override public Component getTitle() { return text("destination"); }
+    @Override protected Component searchHint() { return text("language_search"); }
 
-    @Override
-    public void addWidgets() {
-        int cx = width / 2;
-        int cy = height / 2;
-
-        SimpleButton closeBtn = new SimpleButton(this, Component.empty(), Icons.CANCEL, (b, mb) -> {
-            parent.openGui();
-        }) {
-            @Override
-            public void draw(GuiGraphics graphics, Theme theme, int x, int y, int w, int h) {
-                Icons.CANCEL.draw(graphics, x, y, w, h);
-            }
-        };
-        closeBtn.setPosAndSize(cx + 85, cy - 115, 16, 16);
-        add(closeBtn);
-
-        searchBox = new TextBox(this) {
-            @Override
-            public void onTextChanged() {
-                filterText = getText().toLowerCase();
-                listPanel.refreshWidgets();
-                if (scrollBar != null) scrollBar.setValue(0);
-            }
-        };
-        searchBox.ghostText = "Search language or code (e.g. es)...";
-        searchBox.setPosAndSize(cx - 100, cy - 90, 200, 16);
-        add(searchBox);
-
-        listPanel = new LangListPanel(this);
-        listPanel.setPosAndSize(cx - 100, cy - 70, 185, 150);
-        add(listPanel);
-
-        scrollBar = new PanelScrollBar(this, listPanel);
-        scrollBar.setCanAlwaysScroll(true);
-        scrollBar.setScrollStep(16);
-        scrollBar.setPosAndSize(cx + 85, cy - 70, 15, 150);
-        add(scrollBar);
-    }
-
-    @Override
-    public void drawBackground(GuiGraphics graphics, Theme theme, int x, int y, int w, int h) {
-        int cx = width / 2;
-        int cy = height / 2;
-        int pw = 220;
-        int ph = 240;
-        int px = cx - pw / 2;
-        int py = cy - ph / 2;
-
-        // Render solid dark background instead of semi-transparent
-        graphics.fill(px, py, px + pw, py + ph, 0xFF202020);
-        
-        // Draw borders
-        graphics.fill(px - 1, py - 1, px + pw + 1, py, 0xFF505050); // Top
-        graphics.fill(px - 1, py + ph, px + pw + 1, py + ph + 1, 0xFF505050); // Bottom
-        graphics.fill(px - 1, py, px, py + ph, 0xFF505050); // Left
-        graphics.fill(px + pw, py, px + pw + 1, py + ph, 0xFF505050); // Right
-
-        theme.drawString(graphics, "Select Target Language", px + pw / 2, py + 10, theme.getContentColor(WidgetType.NORMAL), Theme.CENTERED);
-    }
-
-    private class LangListPanel extends Panel {
-        public LangListPanel(Panel panel) {
-            super(panel);
+    @Override protected void addRows(Panel list, String query) {
+        String chosen = targetLanguageMode ? BatchMenuSettings.language() : null;
+        if (targetLanguageMode) {
+            Component automatic = text("automatic_language");
+            if (matches(query, "auto", automatic.getString())) add(list, "auto", automatic, Component.literal("auto"), chosen);
+        } else if (matches(query, "all", text("filter_all").getString())) {
+            add(list, "ALL", text("filter_all"), Component.literal("ALL"), chosen);
         }
-
-        @Override
-        public void addWidgets() {
-            String mcLang = com.fqt.fqtmod.translation.QuestTranslationManager.getInstance().getTargetLanguage();
-            
-            // Priority 1: ALL
-            if (matchesFilter("ALL", "Global")) {
-                add(new LangEntryBtn(this, "ALL", "Global", dev.ftb.mods.ftblibrary.icon.Color4I.rgb(0x00FF00)));
-            }
-
-            // Priority 2: Current Minecraft Language
-            String mcLangName = LANGUAGES.getOrDefault(mcLang, "Minecraft Language");
-            if (matchesFilter(mcLang, mcLangName)) {
-                add(new LangEntryBtn(this, mcLang, mcLangName + " (Current)", dev.ftb.mods.ftblibrary.icon.Color4I.rgb(0x00FFFF)));
-            }
-
-            // The Rest
-            for (Map.Entry<String, String> entry : LANGUAGES.entrySet()) {
-                if (entry.getKey().equals(mcLang)) continue; // Skip since it's at top
-                if (matchesFilter(entry.getKey(), entry.getValue())) {
-                    add(new LangEntryBtn(this, entry.getKey(), entry.getValue(), dev.ftb.mods.ftblibrary.icon.Color4I.WHITE));
-                }
-            }
+        // The language currently used for translations comes first.
+        String current = QuestTranslationManager.getInstance().getTargetLanguage();
+        if (LANGUAGES.containsKey(current) && matches(query, current, LANGUAGES.get(current))) {
+            add(list, current, Component.literal(LANGUAGES.get(current)), text("language_current", current), chosen);
         }
-
-        @Override
-        public void alignWidgets() {
-            int y = 0;
-            for (Widget w : widgets) {
-                w.setPosAndSize(0, y, width, 16);
-                y += 16;
-            }
-        }
-
-        private boolean matchesFilter(String code, String name) {
-            if (filterText.isEmpty()) return true;
-            return code.toLowerCase().contains(filterText) || name.toLowerCase().contains(filterText);
+        for (Map.Entry<String, String> entry : LANGUAGES.entrySet()) {
+            if (entry.getKey().equals(current) || !matches(query, entry.getKey(), entry.getValue())) continue;
+            add(list, entry.getKey(), Component.literal(entry.getValue()), Component.literal(entry.getKey()), chosen);
         }
     }
 
-    private class LangEntryBtn extends SimpleButton {
-        private final String code;
-        private final String name;
-        private final dev.ftb.mods.ftblibrary.icon.Color4I color;
+    private void add(Panel list, String code, Component name, Component hint, String chosen) {
+        list.add(new Row(list, Icons.GLOBE, name, hint, code.equals(chosen), () -> onSelect.accept(code)));
+    }
 
-        public LangEntryBtn(Panel panel, String code, String name, dev.ftb.mods.ftblibrary.icon.Color4I color) {
-            super(panel, Component.empty(), Icons.INFO, (b, mb) -> {
-                onSelect.accept(code);
-                LanguageSelectorScreen.this.parent.openGui();
-            });
-            this.code = code;
-            this.name = name;
-            this.color = color;
-        }
-
-        @Override
-        public void draw(GuiGraphics graphics, Theme theme, int x, int y, int w, int h) {
-            if (isMouseOver()) {
-                graphics.fill(x, y, x + w, y + h, 0x44FFFFFF);
-            }
-            theme.drawString(graphics, "[" + code + "] " + name, x + 5, y + 4, color, 0);
-        }
+    private static Component text(String key, Object... arguments) {
+        return Component.translatable("ftbquesttransl.batch.menu." + key, arguments);
     }
 }
+

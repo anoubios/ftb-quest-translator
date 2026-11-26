@@ -9,8 +9,6 @@ import dev.ftb.mods.ftblibrary.ui.input.MouseButton;
 import dev.ftb.mods.ftblibrary.util.TooltipList;
 import dev.ftb.mods.ftbquests.client.gui.quests.ViewQuestPanel;
 import dev.ftb.mods.ftbquests.quest.Quest;
-import dev.ftb.mods.ftbquests.quest.Quest;
-import dev.ftb.mods.ftblibrary.icon.Color4I;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
@@ -27,42 +25,106 @@ import java.util.List;
 public abstract class ViewQuestPanelMixin extends ModalPanel {
 
     @Shadow private Quest quest;
-    @Shadow private Icon icon;
+    @Shadow private BlankPanel panelContent;
     protected ViewQuestPanelMixin(Panel panel) { super(panel); }
     @Shadow public abstract Quest getViewedQuest();
 
     @Inject(method = "addWidgets", at = @At("TAIL"))
-    private void ftbquesttransl$clearIcon(CallbackInfo ci) {
-        if (quest == null) return;
-        if (com.fqt.fqtmod.FabricConfig.isEnableTranslateButton() || com.fqt.fqtmod.FabricConfig.isEnableTtsButton()) {
-            ViewQuestPanel self = (ViewQuestPanel) (Object) this;
-            this.icon = Color4I.empty();
+    private void ftbquesttransl$addActionRow(CallbackInfo ci) {
+        if (quest == null || panelContent == null) return;
+
+        boolean showTranslate = FabricConfig.isEnableTranslateButton();
+        boolean showTts = FabricConfig.isEnableTtsButton();
+        if (!showTranslate && !showTts) return;
+
+        ViewQuestPanel self = (ViewQuestPanel) (Object) this;
+        int iconSize = Math.min(16, self.getWidgets().stream()
+                .filter(widget -> widget.getClass().getSimpleName().equals("QuestDescriptionField"))
+                .mapToInt(widget -> widget.height).findFirst().orElse(12) + 2);
+        int buttonCount = (showTranslate ? 1 : 0) + (showTts ? 1 : 0);
+
+        // Preferred: beside FTB's pin and close buttons in the title bar (and its links button, when shown).
+        int clusterWidth = buttonCount * iconSize + (buttonCount - 1) * 2;
+        int clusterRight = self.width - iconSize * 2 - 6;
+        for (Widget widget : self.getWidgets()) {
+            if (widget.getClass().getSimpleName().equals("ViewQuestLinksButton") && widget.shouldDraw()) {
+                clusterRight = Math.min(clusterRight, widget.posX - 2);
+            }
+        }
+        int titleRight = (self.width + self.getGui().getTheme().getStringWidth(quest.getTitle())) / 2;
+        if (titleRight + 4 <= clusterRight - clusterWidth) {
+            ftbquesttransl$addButtons(showTranslate, showTts, clusterRight - clusterWidth, 4, iconSize, 2);
+            return;
+        }
+
+        // Long titles fill the title bar: use a slim row under it instead.
+        int rowHeight = iconSize + 4;
+        int rowY = panelContent.posY + 2;
+        // Dependency arrows are siblings of panelContent, so move them as well.
+        int oldContentY = panelContent.posY;
+        for (Widget widget : self.getWidgets()) {
+            if (widget.posY >= oldContentY) {
+                widget.setY(widget.posY + rowHeight);
+            }
+        }
+        int oldHeight = self.height;
+        int maxHeight = Math.max(oldHeight, self.getParent().height - 10);
+        int newHeight = Math.min(oldHeight + rowHeight, maxHeight);
+        self.setHeight(newHeight);
+        panelContent.setHeight(Math.max(0, panelContent.height + newHeight - oldHeight - rowHeight));
+        self.setPos((self.getParent().width - self.width) / 2,
+                (self.getParent().height - self.height) / 2);
+        int rowWidth = buttonCount * iconSize + (buttonCount - 1) * 4;
+        ftbquesttransl$addButtons(showTranslate, showTts, (self.width - rowWidth) / 2, rowY, iconSize, 4);
+    }
+
+    @Unique
+    private void ftbquesttransl$addButtons(boolean showTranslate, boolean showTts, int x, int y, int iconSize, int gap) {
+        if (showTranslate) {
+            ftbquesttransl$addTranslateButton(x, y, iconSize);
+            x += iconSize + gap;
+        }
+        if (showTts) {
+            ftbquesttransl$addTTSButton(x, y, iconSize);
         }
     }
 
-    @Inject(method = "addWidgets", at = @At("TAIL"))
-    private void ftbquesttransl$addTTSButton(CallbackInfo ci) {
-        if (!com.fqt.fqtmod.FabricConfig.isEnableTtsButton()) return;
-        if (quest == null) return;
+    @Unique
+    private com.fqt.fqtmod.translation.QuestSpeechText ftbquesttransl$getSpeechTranslation() {
+        QuestTranslationManager singleManager = QuestTranslationManager.getInstance();
+        com.fqt.fqtmod.translation.BatchTranslationManager batchManager = com.fqt.fqtmod.translation.BatchTranslationManager.getInstance();
+        com.fqt.fqtmod.translation.QuestSpeechText batch = null;
+        if (quest.getQuestChapter() != null) {
+            String selectedLanguage = batchManager.getSelectedLangForChapter(quest.getQuestChapter().id);
+            if (selectedLanguage != null) {
+                var entry = com.fqt.fqtmod.translation.BatchTranslationCache.getInstance()
+                        .getQuest(quest.getQuestChapter().id, selectedLanguage, quest.id);
+                if (entry != null) {
+                    batch = new com.fqt.fqtmod.translation.QuestSpeechText(selectedLanguage, entry.title, entry.subtitle, entry.description);
+                }
+            }
+        }
+        com.fqt.fqtmod.translation.QuestSpeechText single = singleManager.isActiveFor(quest.id)
+                ? new com.fqt.fqtmod.translation.QuestSpeechText(singleManager.getTargetLanguage(),
+                        singleManager.getTranslatedTitle(), singleManager.getTranslatedSubtitle(), singleManager.getTranslatedDescription())
+                : null;
+        return com.fqt.fqtmod.translation.QuestSpeechText.resolve(
+                new com.fqt.fqtmod.translation.QuestSpeechText("en", null, null, null), batch, single);
+    }
+
+    @Unique
+    private void ftbquesttransl$addTTSButton(int buttonX, int buttonY, int iconSize) {
         ViewQuestPanel self = (ViewQuestPanel) (Object) this;
         dev.ftb.mods.ftblibrary.icon.Icon ttsFrame1 = Icon.getIcon("ftbquesttransl:textures/gui/tts_1.png");
         dev.ftb.mods.ftblibrary.icon.Icon ttsFrame2 = Icon.getIcon("ftbquesttransl:textures/gui/tts_2.png");
         dev.ftb.mods.ftblibrary.icon.Icon ttsFrame3 = Icon.getIcon("ftbquesttransl:textures/gui/tts_3.png");
         dev.ftb.mods.ftblibrary.icon.Icon[] ttsFrames = {ttsFrame1, ttsFrame2, ttsFrame3};
         dev.ftb.mods.ftblibrary.ui.Button ttsButton = new dev.ftb.mods.ftblibrary.ui.SimpleButton(self, Component.translatable("ftbquesttransl.tts.read"), ttsFrame3, (widget, button) -> {
-            com.fqt.fqtmod.translation.QuestTranslationManager mgr = com.fqt.fqtmod.translation.QuestTranslationManager.getInstance();
-            com.fqt.fqtmod.translation.BatchTranslationManager batchMgr = com.fqt.fqtmod.translation.BatchTranslationManager.getInstance();
-            boolean isBatch = batchMgr.isBatchTranslationActive();
-            boolean isSingle = mgr.isActiveFor(quest.id);
-            String langCode = isSingle ? mgr.getTargetLanguage() : (isBatch ? batchMgr.getSelectedLangForChapter(quest.getQuestChapter().id) : "en");
-            
-            String titleT = null; String subtitleT = null; java.util.List<String> descT = null;
-            if (isSingle) { titleT = mgr.getTranslatedTitle(); subtitleT = mgr.getTranslatedSubtitle(); descT = mgr.getTranslatedDescription(); }
-            else if (isBatch && langCode != null) {
-                com.fqt.fqtmod.translation.BatchTranslationCache.TranslatedQuest tq = com.fqt.fqtmod.translation.BatchTranslationCache.getInstance().getQuest(quest.getQuestChapter().id, langCode, quest.id);
-                if (tq != null) { titleT = tq.title; subtitleT = tq.subtitle; descT = tq.description; }
-            }
-            
+            com.fqt.fqtmod.translation.QuestSpeechText speech = ftbquesttransl$getSpeechTranslation();
+            String langCode = speech.language();
+            String titleT = speech.title();
+            String subtitleT = speech.subtitle();
+            java.util.List<String> descT = speech.description();
             if (titleT == null || titleT.isEmpty()) {
                 titleT = quest.getRawTitle();
                 if (titleT.isEmpty()) titleT = quest.getTitle().getString();
@@ -73,7 +135,7 @@ public abstract class ViewQuestPanelMixin extends ModalPanel {
                 if (subtitleT.isEmpty() && quest.getSubtitle() != null) subtitleT = quest.getSubtitle().getString();
                 subtitleT = ftbquesttransl$resolveText(subtitleT);
             }
-            if (descT == null || descT.isEmpty()) {
+            if (descT == null) {
                 descT = new java.util.ArrayList<>();
                 for (String line : quest.getRawDescription()) descT.add(ftbquesttransl$resolveText(line));
             }
@@ -92,9 +154,7 @@ public abstract class ViewQuestPanelMixin extends ModalPanel {
             com.fqt.fqtmod.translation.TTSManager.getInstance().play(textToRead, langCode);
         }) {
             @Override public void draw(GuiGraphics graphics, Theme theme, int x, int y, int w, int h) {
-                com.fqt.fqtmod.translation.QuestTranslationManager mgr = com.fqt.fqtmod.translation.QuestTranslationManager.getInstance();
-                boolean isBatch = com.fqt.fqtmod.translation.BatchTranslationManager.getInstance().isBatchTranslationActive();
-                String currentLang = mgr.isActiveFor(quest.id) ? mgr.getTargetLanguage() : (isBatch ? com.fqt.fqtmod.translation.BatchTranslationManager.getInstance().getSelectedLangForChapter(quest.getQuestChapter().id) : "en");
+                String currentLang = ftbquesttransl$getSpeechTranslation().language();
                 if (!com.fqt.fqtmod.translation.TTSManager.getInstance().supportsLanguage(currentLang) || com.fqt.fqtmod.translation.TTSManager.getInstance().hasError()) {
                     if (com.fqt.fqtmod.FabricConfig.isEnableTtsPlayingAnimation()) {
                         float time = (System.currentTimeMillis() % 1500) / 1500f;
@@ -129,24 +189,18 @@ public abstract class ViewQuestPanelMixin extends ModalPanel {
                 }
             }
             @Override public void addMouseOverText(TooltipList list) {
-                com.fqt.fqtmod.translation.QuestTranslationManager mgr = com.fqt.fqtmod.translation.QuestTranslationManager.getInstance();
-                boolean isBatch = com.fqt.fqtmod.translation.BatchTranslationManager.getInstance().isBatchTranslationActive();
-                String currentLang = mgr.isActiveFor(quest.id) ? mgr.getTargetLanguage() : (isBatch ? com.fqt.fqtmod.translation.BatchTranslationManager.getInstance().getSelectedLangForChapter(quest.getQuestChapter().id) : "en");
+                String currentLang = ftbquesttransl$getSpeechTranslation().language();
                 if (!com.fqt.fqtmod.translation.TTSManager.getInstance().supportsLanguage(currentLang)) { list.add(Component.translatable("ftbquesttransl.tts.unsupported").withStyle(ChatFormatting.RED));
                 } else if (com.fqt.fqtmod.translation.TTSManager.getInstance().hasError()) { String err = com.fqt.fqtmod.translation.TTSManager.getInstance().getLastError(); list.add(Component.literal(err != null ? err : "TTS Error").withStyle(ChatFormatting.RED));
                 } else { list.add(Component.translatable("ftbquesttransl.tts.read").withStyle(ChatFormatting.WHITE)); }
             }
         };
-        int iconSize = Math.min(16, self.getWidgets().stream().filter(w -> w.getClass().getSimpleName().equals("QuestDescriptionField")).mapToInt(w -> w.height).findFirst().orElse(12) + 2);
-        int ttsX = com.fqt.fqtmod.FabricConfig.isEnableTranslateButton() ? 4 + iconSize + 4 : 4;
-        ttsButton.setPosAndSize(ttsX, 4, iconSize, iconSize);
+        ttsButton.setPosAndSize(buttonX, buttonY, iconSize, iconSize);
         self.add(ttsButton);
     }
 
-    @Inject(method = "addWidgets", at = @At("TAIL"))
-    private void ftbquesttransl$addTranslateButton(CallbackInfo ci) {
-        if (!com.fqt.fqtmod.FabricConfig.isEnableTranslateButton()) return;
-        if (quest == null) return;
+    @Unique
+    private void ftbquesttransl$addTranslateButton(int buttonX, int buttonY, int iconSize) {
         ViewQuestPanel self = (ViewQuestPanel) (Object) this;
         QuestTranslationManager.getInstance().checkConnectionInBackground();
         Icon translateIcon = Icon.getIcon("ftbquesttransl:textures/gui/translate.png");
@@ -194,8 +248,7 @@ public abstract class ViewQuestPanelMixin extends ModalPanel {
                 } else { list.add(Component.translatable("ftbquesttransl.translate").withStyle(ChatFormatting.WHITE)); list.add(Component.literal("(" + mgr.getTargetLanguage() + ")").withStyle(ChatFormatting.GRAY)); }
             }
         };
-        int iconSize = Math.min(16, self.getWidgets().stream().filter(w -> w.getClass().getSimpleName().equals("QuestDescriptionField")).mapToInt(w -> w.height).findFirst().orElse(12) + 2);
-        translateButton.setPosAndSize(4, 4, iconSize, iconSize);
+        translateButton.setPosAndSize(buttonX, buttonY, iconSize, iconSize);
         self.add(translateButton);
     }
 
@@ -239,6 +292,8 @@ public abstract class ViewQuestPanelMixin extends ModalPanel {
     }
 
     @Unique private static void ftbquesttransl$drawRing(GuiGraphics graphics, int cx, int cy, int radius, int thickness, int color, int alpha) {
+        // Callers pass 4..12 px; the buttons sit next to FTB's own title buttons, so keep the pulse close to the icon.
+        radius = 3 + Math.max(0, radius - 4) * 5 / 8;
         if (alpha <= 0 || radius <= 0) return;
         int argb = (Math.min(alpha, 255) << 24) | (color & 0xFFFFFF);
         int outer = radius + thickness / 2; int inner = Math.max(0, radius - (thickness + 1) / 2);

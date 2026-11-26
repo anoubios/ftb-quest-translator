@@ -19,6 +19,8 @@ sourceSets.main.resources {
 
 repositories {
     mavenCentral()
+    maven { url 'https://maven.architectury.dev/' }
+    maven { url 'https://maven.saps.dev/releases' }
     flatDir {
         dirs 'libs'
     }
@@ -35,6 +37,9 @@ runs {
         systemProperty 'forge.logging.markers', 'REGISTRIES'
         systemProperty 'forge.logging.console.level', 'debug'
         modSource project.sourceSets.main
+        dependencies {
+            runtime 'javazoom:jlayer:1.0.1'
+        }
     }
 
     client {
@@ -62,14 +67,8 @@ configurations {
 dependencies {
     implementation "net.neoforged:neoforge:${neo_version}"
 
-    // FTB Quests and FTB Library - compile only (provided at runtime by user's modpack)
-    compileOnly files('libs/ftb-quests-neoforge-2004.2.3.jar')
-    compileOnly files('libs/ftb-library-neoforge-2004.2.4.jar')
-
-    // At runtime for testing
-    localRuntime files('libs/ftb-quests-neoforge-2004.2.3.jar')
-    localRuntime files('libs/ftb-library-neoforge-2004.2.4.jar')
-    localRuntime files('libs/jlayer-1.0.1.jar')
+    compileOnly fileTree(dir: 'libs', include: ['*-neoforge*.jar', 'jlayer-*.jar'])
+    localRuntime fileTree(dir: 'libs', include: ['*-neoforge*.jar', 'jlayer-*.jar'])
 
     // TTS Dependency
     implementation 'javazoom:jlayer:1.0.1'

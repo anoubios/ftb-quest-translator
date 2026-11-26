@@ -19,7 +19,20 @@ public class TranslatorConfigButton extends TabButton {
     public void onClicked(MouseButton button) {
         playClickSound();
 
-        ConfigGroup group = new ConfigGroup("ftbquesttransl.settings");
+        openSettings(getGui());
+    }
+
+    public static void openSettings(dev.ftb.mods.ftblibrary.ui.BaseScreen previousScreen) {
+        ConfigGroup group = new ConfigGroup("ftbquesttransl.settings", accepted -> {
+            if (accepted) {
+                var manager = com.fqt.fqtmod.translation.BatchTranslationManager.getInstance();
+                manager.setRememberStateConfigured(manager.isRememberStateConfigured());
+            }
+            if (previousScreen != null) {
+                previousScreen.refreshWidgets();
+                previousScreen.openGui();
+            }
+        });
         group.setNameKey("ftbquesttransl.settings");
 
         group.addString("targetLanguage", FabricConfig.getTargetLanguage(), FabricConfig::setTargetLanguage, "auto")
@@ -78,7 +91,10 @@ public class TranslatorConfigButton extends TabButton {
             try { double val = Double.parseDouble(v); if(val > 5.0 || val < 0.1) throw new IllegalArgumentException(); FabricConfig.setTtsRate(val); } catch (Exception ignored) {}
         }, "1.0", java.util.regex.Pattern.compile("^[0-9]*\\.?[0-9]*$")).setNameKey("ftbquesttransl.configuration.ttsRate");
 
-        new EditConfigScreen(group).setAutoclose(true).openGui();
+        group.addBool("rememberBatchTranslationState", com.fqt.fqtmod.FabricConfig.isRememberBatchTranslationState(), com.fqt.fqtmod.FabricConfig::setRememberBatchTranslationState, true)
+             .setNameKey("ftbquesttransl.configuration.rememberBatchTranslationState");
+
+        new EditConfigScreen(group).setAutoclose(previousScreen == null).openGui();
     }
 
     @Override

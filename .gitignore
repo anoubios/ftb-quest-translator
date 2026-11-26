@@ -21,8 +21,8 @@
 Thumbs.db
 desktop.ini
 
-# Dependency JARs (users must provide their own)
-**/libs/*.jar
+# Local dependency folders (users provide their own jars; never commit anything from them)
+**/libs/
 
 # FTB Source references (not part of the mod)
 FTB-Quests-*/
@@ -42,3 +42,6 @@ logs/
 
 # Junction link (mod -> neoforge)
 /mod
+
+# Development game folders (worlds, logs, options)
+**/run/

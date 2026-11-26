@@ -25,7 +25,7 @@
     "fabricloader": ">=${loader_version}",
     "minecraft": "${minecraft_version}",
     "java": ">=17",
-    "ftbquests": "*",
-    "ftblibrary": "*"
+    "ftbquests": ">=2004.2.0",
+    "ftblibrary": ">=2004.2.0"
   }
 }

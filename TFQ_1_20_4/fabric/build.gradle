@@ -12,6 +12,8 @@ base {
 
 repositories {
     mavenCentral()
+    maven { url 'https://maven.architectury.dev/' }
+    maven { url 'https://maven.saps.dev/releases' }
     flatDir {
         dirs 'libs'
     }
@@ -33,13 +35,8 @@ dependencies {
     modImplementation "net.fabricmc.fabric-api:fabric-api:${fabric_version}"
 
     // FTB dependencies - compile only
-    modCompileOnly files('libs/ftb-quests-fabric-2004.2.3.jar')
-    modCompileOnly files('libs/ftb-library-fabric-2004.2.4.jar')
-
-    // At runtime for testing
-    modLocalRuntime files('libs/ftb-quests-fabric-2004.2.3.jar')
-    modLocalRuntime files('libs/ftb-library-fabric-2004.2.4.jar')
-    modLocalRuntime files('libs/jlayer-1.0.1.jar')
+    modCompileOnly fileTree(dir: 'libs', include: ['*-fabric*.jar', 'jlayer-*.jar'])
+    modLocalRuntime fileTree(dir: 'libs', include: ['*-fabric*.jar', 'jlayer-*.jar'])
 
     // TTS Dependency
     implementation 'javazoom:jlayer:1.0.1'

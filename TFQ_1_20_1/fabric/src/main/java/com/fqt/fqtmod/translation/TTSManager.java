@@ -6,15 +6,19 @@ import javax.sound.sampled.*;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class TTSManager {
     private static final TTSManager INSTANCE = new TTSManager();
+    private static final int MAX_AUDIO_RESPONSE_BYTES = 4 * 1024 * 1024;
+    private final AtomicLong playbackGeneration = new AtomicLong();
     private volatile Thread playbackThread;
     private volatile boolean isLoadingFlag = false;
     private volatile boolean isPlayingFlag = false;
@@ -46,24 +50,33 @@ public class TTSManager {
         return false;
     }
 
-    public void stop() {
+    public synchronized void stop() {
+        playbackGeneration.incrementAndGet();
         isLoadingFlag = false; isPlayingFlag = false;
+        Thread thread = playbackThread;
+        playbackThread = null;
+        if (thread != null && thread.isAlive()) thread.interrupt();
         if (currentLine != null) {
             try { currentLine.stop(); currentLine.flush(); currentLine.close(); } catch (Exception ignored) {}
             currentLine = null;
         }
-        if (playbackThread != null && playbackThread.isAlive()) { playbackThread.interrupt(); playbackThread = null; }
     }
 
-    private void setError(String error) {
+    private synchronized void setError(String error, long requestId) {
+        if (playbackGeneration.get() != requestId) return;
         hasErrorFlag = true; lastError = error; errorTimestamp = System.currentTimeMillis(); stop();
     }
 
-    public void play(String text, String langCode) {
+    private boolean isCancelled(long requestId) {
+        return Thread.currentThread().isInterrupted() || playbackGeneration.get() != requestId;
+    }
+
+    public synchronized void play(String text, String langCode) {
         stop(); hasErrorFlag = false; lastError = null;
+        long requestId = playbackGeneration.get();
         if (text == null || text.trim().isEmpty()) return;
         String apiLang = LanguageMapper.getApiLanguageCode(langCode);
-        if (!supportsLanguage(langCode)) { setError("TTS not supported for: " + apiLang); return; }
+        if (!supportsLanguage(langCode)) { setError("TTS not supported for: " + apiLang, requestId); return; }
         isLoadingFlag = true;
         playbackThread = new Thread(() -> {
             SourceDataLine line = null;
@@ -103,12 +116,11 @@ public class TTSManager {
                     }
                 }
 
-                ByteArrayOutputStream pcmOut = new ByteArrayOutputStream();
                 AudioFormat audioFormat = null;
                 
                 for (int cIdx = 0; cIdx < chunks.size(); cIdx++) {
                     String chunk = chunks.get(cIdx);
-                    if (Thread.currentThread().isInterrupted()) return;
+                    if (isCancelled(requestId)) return;
                     String encoded = URLEncoder.encode(chunk, StandardCharsets.UTF_8);
                     String urlStr = "https://translate.googleapis.com/translate_tts?ie=UTF-8&tl=" + apiLang 
                             + "&client=gtx&total=" + chunks.size() + "&idx=" + cIdx 
@@ -119,7 +131,7 @@ public class TTSManager {
                     int retryCount = 0;
                     
                     while (retryCount < 3) {
-                        if (Thread.currentThread().isInterrupted()) return;
+                        if (isCancelled(requestId)) return;
                         java.net.HttpURLConnection conn = (java.net.HttpURLConnection) url.openConnection();
                         conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
                         conn.setRequestProperty("Referer", "https://translate.google.com/");
@@ -133,6 +145,10 @@ public class TTSManager {
                                 byte[] buffer = new byte[4096];
                                 int bytesRead;
                                 while ((bytesRead = bis.read(buffer)) != -1) {
+                                    if (isCancelled(requestId)) return;
+                                    if (baos.size() + bytesRead > MAX_AUDIO_RESPONSE_BYTES) {
+                                        throw new IOException("TTS audio response is too large");
+                                    }
                                     baos.write(buffer, 0, bytesRead);
                                 }
                                 mp3Bytes = baos.toByteArray();
@@ -156,7 +172,7 @@ public class TTSManager {
                         boolean isFirstFrame = (audioFormat == null);
 
                         while (true) {
-                            if (Thread.currentThread().isInterrupted()) return;
+                            if (isCancelled(requestId)) return;
                             javazoom.jl.decoder.Header header = bitstream.readFrame();
                             if (header == null) break;
                             javazoom.jl.decoder.SampleBuffer sample = (javazoom.jl.decoder.SampleBuffer) decoder.decodeFrame(header, bitstream);
@@ -172,65 +188,73 @@ public class TTSManager {
                                 if (speedFactor <= 0) speedFactor = 1.0;
                                 
                                 int newSampleRate = (int) (sampleRate * speedFactor);
-
+                                
                                 audioFormat = new AudioFormat(
                                         AudioFormat.Encoding.PCM_SIGNED,
                                         newSampleRate, 16, channels,
-                                        channels * 2, sampleRate, false
+                                        channels * 2, newSampleRate, false
                                 );
+                                if (isCancelled(requestId)) return;
+                                DataLine.Info info = new DataLine.Info(SourceDataLine.class, audioFormat);
+                                line = (SourceDataLine) AudioSystem.getLine(info);
+                                line.open(audioFormat);
+                                synchronized (TTSManager.this) {
+                                    if (isCancelled(requestId)) return;
+                                    line.start();
+                                    currentLine = line;
+                                    isLoadingFlag = false;
+                                    isPlayingFlag = true;
+                                }
                                 isFirstFrame = false;
                             }
                             
                             short[] buf = sample.getBuffer();
                             int bufLen = sample.getBufferLength();
+                            byte[] pcmBytes = new byte[bufLen * 2];
                             for (int i = 0; i < bufLen; i++) {
-                                pcmOut.write(buf[i] & 0xFF);
-                                pcmOut.write((buf[i] >> 8) & 0xFF);
+                                pcmBytes[i * 2] = (byte) (buf[i] & 0xFF);
+                                pcmBytes[i * 2 + 1] = (byte) ((buf[i] >> 8) & 0xFF);
+                            }
+                            int offset = 0;
+                            while (offset < pcmBytes.length) {
+                                if (isCancelled(requestId)) return;
+                                int written = line.write(pcmBytes, offset, pcmBytes.length - offset);
+                                if (written <= 0) throw new IOException("TTS audio output stopped");
+                                offset += written;
                             }
                             bitstream.closeFrame();
                         }
                         bitstream.close();
                     } catch (Exception e) {
-                        // Ignore chunk decode errors and continue
+                        // Decode errors can affect one chunk; audio output errors stop playback.
+                        if (e instanceof IOException || e instanceof LineUnavailableException || e instanceof IllegalStateException) {
+                            throw new RuntimeException(e);
+                        }
                     }
-                    try { Thread.sleep(800); } catch (InterruptedException e) { return; }
                 }
 
-                if (audioFormat == null || pcmOut.size() == 0) {
-                    setError("TTS returned empty audio");
+                if (isCancelled(requestId)) return;
+                if (line == null) {
+                    setError("TTS returned empty audio", requestId);
                     return;
                 }
-                
-                byte[] pcmBytes = pcmOut.toByteArray();
-                if (Thread.currentThread().isInterrupted()) return;
-                
-                DataLine.Info info = new DataLine.Info(SourceDataLine.class, audioFormat);
-                line = (SourceDataLine) AudioSystem.getLine(info); 
-                line.open(audioFormat); 
-                line.start();
-                currentLine = line;
-                
-                isLoadingFlag = false; 
-                isPlayingFlag = true;
-                
-                int chunkSize = 4096;
-                for (int offset = 0; offset < pcmBytes.length; offset += chunkSize) {
-                    if (Thread.currentThread().isInterrupted()) break;
-                    line.write(pcmBytes, offset, Math.min(chunkSize, pcmBytes.length - offset));
-                }
-                
-                if (!Thread.currentThread().isInterrupted()) {
-                    line.drain();
-                } else {
-                    line.flush();
-                }
-                isPlayingFlag = false;
+
+                line.drain();
             } catch (Throwable e) { 
-                setError("TTS error: " + e.getMessage()); 
-                FTBQuestTranslator.LOGGER.error("TTS playback failed", e);
+                if (!isCancelled(requestId)) {
+                    setError("TTS error: " + e.getMessage(), requestId);
+                    FTBQuestTranslator.LOGGER.error("TTS playback failed", e);
+                }
             } finally {
-                isLoadingFlag = false; isPlayingFlag = false;
                 if (line != null) { try { line.stop(); line.close(); } catch (Exception ignored) {} }
+                synchronized (TTSManager.this) {
+                    if (currentLine == line) currentLine = null;
+                    if (playbackGeneration.get() == requestId) {
+                        isLoadingFlag = false;
+                        isPlayingFlag = false;
+                        playbackThread = null;
+                    }
+                }
             }
         }, "TTS-Playback");
         playbackThread.setDaemon(true); playbackThread.start();

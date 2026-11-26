@@ -1,6 +1,5 @@
 package com.fqt.fqtmod.translation;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
@@ -20,7 +19,7 @@ public interface TranslationProvider {
 
     /**
      * Translate multiple texts. Default: parallel requests.
-     * Providers that rate-limit (e.g. Lingva) should override with sequential execution.
+     * Providers that can send several texts in one request should override this.
      */
     default CompletableFuture<List<String>> translateAll(List<String> texts, String targetLang) {
         if (texts.isEmpty()) {
@@ -35,6 +34,14 @@ public interface TranslationProvider {
                         .collect(Collectors.toList()));
     }
 
+    /**
+     * How much text (in URL-encoded characters) batch translation may pack into one
+     * {@link #translateAll} call when it groups several small quests together.
+     * 0 keeps one quest per call: providers that send one request per text gain nothing from grouping.
+     */
+    default int packedRequestLimit() {
+        return 0;
+    }
+
     String getName();
 }
-

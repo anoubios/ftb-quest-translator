@@ -22,7 +22,6 @@ public abstract class OtherButtonsPanelTopMixin extends OtherButtonsPanel {
         this.add(new TranslatorClearCacheButton(this));
         this.add(new TranslatorConfigButton(this));
         this.add(new com.fqt.fqtmod.client.ui.TranslatorBatchConfigButton(this));
-        this.add(new com.fqt.fqtmod.client.ui.TranslatorBatchToggleButton(this));
         this.add(new dev.ftb.mods.ftbquests.client.gui.quests.TabButton(this, net.minecraft.network.chat.Component.translatable("ftbquesttransl.glossary"), dev.ftb.mods.ftblibrary.icon.Icons.NOTES) {
             @Override
             public void onClicked(dev.ftb.mods.ftblibrary.ui.input.MouseButton button) {
